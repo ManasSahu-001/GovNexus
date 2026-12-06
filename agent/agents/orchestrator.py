@@ -13,6 +13,7 @@ even in play — see policy/policies/tool_access.rego.
 import json
 
 from agent.agents import admin_agent, billing_agent, order_agent
+from agent.llm_client import LLMServiceUnavailableError, call_chat_completions
 
 AGENTS = {
     order_agent.NAME: order_agent,
@@ -49,15 +50,37 @@ def classify(client, model_id: str, message: str) -> tuple[str, str]:
     """Returns (agent_name, instruction). Raises if the model doesn't
     hand off to a known agent — callers should treat that as a routing
     failure, not silently default to one agent."""
-    resp = client.chat.completions.create(
+    resp = call_chat_completions(
+        client,
         model=model_id,
         messages=[{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": message}],
         tools=HANDOFF_SCHEMA,
         tool_choice={"type": "function", "function": {"name": "handoff"}},
     )
-    tc = resp.choices[0].message.tool_calls[0]
-    args = json.loads(tc.function.arguments or "{}")
-    agent_name = args["agent"]
+    msg = resp.choices[0].message
+    tool_calls = getattr(msg, "tool_calls", None)
+    if not tool_calls:
+        raise LLMServiceUnavailableError(
+            "Orchestrator did not return a valid routing handoff; request aborted.",
+            error_type="llm_malformed_response",
+        )
+    tc = tool_calls[0]
+    try:
+        args = json.loads(getattr(getattr(tc, "function", None), "arguments", None) or "{}")
+    except json.JSONDecodeError as exc:
+        raise LLMServiceUnavailableError(
+            "Orchestrator returned malformed JSON routing arguments; request aborted.",
+            error_type="llm_malformed_response",
+        ) from exc
+    if not isinstance(args, dict):
+        raise LLMServiceUnavailableError(
+            "Orchestrator returned non-object routing arguments; request aborted.",
+            error_type="llm_malformed_response",
+        )
+    agent_name = args.get("agent")
     if agent_name not in AGENTS:
-        raise ValueError(f"orchestrator routed to unknown agent '{agent_name}'")
+        raise LLMServiceUnavailableError(
+            "Orchestrator routed to an unrecognized agent; request aborted.",
+            error_type="llm_malformed_response",
+        )
     return agent_name, args.get("instruction", message)

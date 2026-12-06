@@ -22,7 +22,7 @@ from langgraph.types import Command
 
 from agent import governance_middleware as gov
 from agent.agents import orchestrator
-from agent.llm_client import get_client
+from agent.llm_client import LLMServiceUnavailableError, call_chat_completions, get_client
 
 
 class ChatState(TypedDict, total=False):
@@ -142,7 +142,7 @@ def tool_select_node(state: ChatState) -> Command:
         tool_name, tool_args = state["force_tool"]["name"], state["force_tool"]["args"]
         return Command(update={"tool_name": tool_name, "tool_args": tool_args}, goto="tool_authz")
 
-    resp = client.chat.completions.create(model=state["model_id"], messages=messages, tools=specialist.TOOL_SCHEMAS)
+    resp = call_chat_completions(client, model=state["model_id"], messages=messages, tools=specialist.TOOL_SCHEMAS)
     choice = resp.choices[0].message
     if trace:
         trace.generation(
@@ -151,10 +151,34 @@ def tool_select_node(state: ChatState) -> Command:
         )
     if choice.tool_calls:
         tc = choice.tool_calls[0]
-        return Command(update={"tool_name": tc.function.name, "tool_args": json.loads(tc.function.arguments or "{}")}, goto="tool_authz")
+        func = getattr(tc, "function", None)
+        tool_name = getattr(func, "name", None)
+        if not tool_name:
+            raise LLMServiceUnavailableError(
+                "Specialist agent returned an incomplete tool call; request aborted.",
+                error_type="llm_malformed_response",
+            )
+        try:
+            tool_args = json.loads(getattr(func, "arguments", None) or "{}")
+        except json.JSONDecodeError as exc:
+            raise LLMServiceUnavailableError(
+                "Specialist agent returned malformed JSON tool arguments; request aborted.",
+                error_type="llm_malformed_response",
+            ) from exc
+        if not isinstance(tool_args, dict):
+            raise LLMServiceUnavailableError(
+                "Specialist agent returned non-object tool arguments; request aborted.",
+                error_type="llm_malformed_response",
+            )
+        return Command(update={"tool_name": tool_name, "tool_args": tool_args}, goto="tool_authz")
 
     # No tool needed — the specialist answered directly.
-    answer = choice.content or ""
+    answer = (choice.content or "").strip()
+    if not answer:
+        raise LLMServiceUnavailableError(
+            "Specialist agent returned an empty response; request aborted.",
+            error_type="llm_malformed_response",
+        )
     out_ok, out_reason = gov.validate_output(answer)
     layers = state["layers"]
     for l in layers:
@@ -201,8 +225,13 @@ def final_answer_node(state: ChatState) -> Command:
         {"role": "assistant", "content": f"Calling {state['tool_name']}({state['tool_args']})"},
         {"role": "user", "content": f"Tool result: {json.dumps(state['tool_result'])}. Answer the original question using this."},
     ]
-    resp = client.chat.completions.create(model=state["model_id"], messages=messages)
-    answer = resp.choices[0].message.content or ""
+    resp = call_chat_completions(client, model=state["model_id"], messages=messages)
+    answer = (resp.choices[0].message.content or "").strip()
+    if not answer:
+        raise LLMServiceUnavailableError(
+            "LLM provider returned an empty final response; request aborted.",
+            error_type="llm_malformed_response",
+        )
     return Command(update={"answer": answer}, goto="guardrails_output")
 
 
