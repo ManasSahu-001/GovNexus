@@ -30,6 +30,7 @@ from agent import governance_middleware as gov
 from agent import keycloak_auth
 from agent import startup_automation
 from agent.graph import CHAT_GRAPH
+from agent.llm_client import LLMCallError
 
 app = FastAPI(title="AI Governance Demo Agent")
 langfuse_client = Langfuse() if os.environ.get("LANGFUSE_PUBLIC_KEY") else None
@@ -140,7 +141,24 @@ def chat(req: ChatRequest, identity: tuple[dict, str] = Depends(require_human_id
         "answer": None,
         "trace": trace,
     }
-    final_state = CHAT_GRAPH.invoke(initial_state)
+    try:
+        final_state = CHAT_GRAPH.invoke(initial_state)
+    except LLMCallError as exc:
+        if trace:
+            try:
+                trace.update(
+                    output=None,
+                    metadata={
+                        "error": exc.error_type,
+                        "status_code": exc.status_code,
+                        "message": exc.safe_message,
+                        "governance_completed": False,
+                    },
+                )
+            except Exception:
+                pass
+        headers = {"Retry-After": str(exc.retry_after)} if exc.retry_after else None
+        raise HTTPException(status_code=exc.status_code, detail=exc.safe_message, headers=headers) from exc
 
     return {
         "request_id": str(uuid.uuid4()),
