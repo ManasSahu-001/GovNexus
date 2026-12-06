@@ -1,9 +1,16 @@
 .env
 compliance/reports/*.md
 operations/killswitch.log
+docs/archive/
+DOCUMENTATION_CONSOLIDATION_REPORT.md
 __pycache__/
 *.pyc
+*.bak
+.DS_Store
 .venv/
+.vscode/
+.idea/
 mlflow.db
 mlflow-artifacts/
+mlruns/
 spire-data/
