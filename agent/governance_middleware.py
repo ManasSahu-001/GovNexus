@@ -177,6 +177,10 @@ def check_model_version_gate(role: str, requested_version: str | None) -> dict:
 # extra network calls beyond the real OpenAI/Groq ones, per the "only LLM
 # APIs get called" hard requirement)
 # ---------------------------------------------------------------------------
+from agent.telemetry_resilience import install_resilient_guardrails_telemetry  # noqa: E402
+
+install_resilient_guardrails_telemetry()
+
 from guardrails import Guard  # noqa: E402
 from guardrails.validators import FailResult, PassResult, Validator, register_validator  # noqa: E402
 
