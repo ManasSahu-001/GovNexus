@@ -472,11 +472,30 @@ with tab_live:
             try:
                 username, password = LOGINS[login_choice]
                 token = get_demo_token(username=username, password=password)
-                resp = requests.post(f"{AGENT_URL}/chat", json=payload, headers={"Authorization": f"Bearer {token}"}, timeout=30)
-                resp.raise_for_status()
-                st.session_state["last_result"] = resp.json()
+                resp = requests.post(f"{AGENT_URL}/chat", json=payload, headers={"Authorization": f"Bearer {token}"}, timeout=60)
+                if resp.status_code >= 400:
+                    detail = None
+                    try:
+                        detail = resp.json().get("detail")
+                    except Exception:
+                        detail = None
+                    retry_after = resp.headers.get("Retry-After")
+                    msg = detail or f"Request failed with HTTP {resp.status_code}."
+                    if retry_after and "retry" not in msg.lower():
+                        msg += f" Please retry after {retry_after}s."
+                    st.session_state.pop("last_result", None)
+                    st.session_state["last_error"] = f"HTTP {resp.status_code}: {msg}"
+                else:
+                    st.session_state["last_result"] = resp.json()
+            except requests.exceptions.Timeout:
+                st.session_state.pop("last_result", None)
+                st.session_state["last_error"] = "Request timed out waiting for agent response. Please try again shortly."
+            except requests.exceptions.ConnectionError:
+                st.session_state.pop("last_result", None)
+                st.session_state["last_error"] = "Unable to reach the agent service. Verify the agent container is healthy."
             except Exception as e:
-                st.session_state["last_error"] = str(e)
+                st.session_state.pop("last_result", None)
+                st.session_state["last_error"] = f"Request failed ({type(e).__name__}). Check agent logs for details."
 
     if st.session_state.get("last_error"):
         st.markdown('<span class="badge critical">REQUEST FAILED</span>', unsafe_allow_html=True)
